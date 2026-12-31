@@ -12,11 +12,12 @@ import { registerBankConnections, syncAllBankConnections, psuHeadersFrom, pinSyn
 import { registerInsights } from './insights.js'
 import { registerBankCheck } from './bankCheck.js'
 import { installAppLogs, registerAppLogs } from './appLogs.js'
-import { describeOpenAIError } from './openaiStatus.js'
 import { registerAssistant } from './assistant.js'
 import { registerClaudeConnector, CLAUDE_PREF_KEY } from './claudeConnector.js'
 import { registerHome } from './home.js'
 import { isOwnBgUrl, registerCardBackgrounds, withBgLinks } from './cardBg.js'
+import { expensesOf, recomputeExpenses, refundsWorth, registerRefunds } from './refunds.js'
+import { registerScan } from './scan.js'
 import { ACCOUNT_KINDS, cardBucket, withCardV2 } from './accountKind.js'
 import { cardLabelOf, makeTransferFromExisting } from './transfers.js'
 dotenv.config();
@@ -1394,7 +1395,6 @@ app.put('/api/transactions/:id', getUserFromToken, async (req, res) => {
       delete patch.card
     }
 
-    const hadParentBefore = !!existingTx.refund_for
     const parentBeforeId = existingTx.refund_for || null
     const parentAfterId = (patch.refund_for !== undefined ? patch.refund_for : existingTx.refund_for) || null
 
@@ -1414,28 +1414,17 @@ app.put('/api/transactions/:id', getUserFromToken, async (req, res) => {
       }
     }
 
-    // Keep stats amount in sync with amount for regular edits unless caller explicitly provides amount_stat.
-    // If this transaction has refund-children, recompute amount_stat = amount + SUM(refunds).
+    // Keep stats amount in sync with amount for regular edits unless caller explicitly provides amount_stat:
+    // amount_stat = amount + everything that came back for it, in this account's currency (refunds.js)
+    const cardAfter = patch.card_id !== undefined ? patch.card_id || null : existingTx.card_id || null
+    const cameBackBefore = Number(existingTx.amount_stat ?? existingTx.amount ?? 0) - Number(existingTx.amount || 0)
     if (patch.amount !== undefined && (patch.amount_stat === undefined || patch.amount_stat === null || patch.amount_stat === '')) {
-      const baseAmount = Number(patch.amount || 0)
-      let refundSum = 0
-      try {
-        const { data: refundRows, error: refundErr } = await supabase
-          .from('transactions')
-          .select('id, amount, archives')
-          .eq('user_id', req.user_id)
-          .eq('refund_for', id)
-          .or('archives.is.null,archives.eq.false')
-        if (refundErr) throw refundErr
-        refundSum = (refundRows || []).reduce((s, t) => {
-          const a = Number(t?.amount || 0)
-          if (a > 0) return s + a
-          return s
-        }, 0)
-      } catch (e) {
-        console.warn('Failed to recompute amount_stat for parent tx:', e.message)
-      }
-      patch.amount_stat = baseAmount + refundSum
+      // Not known right now (no rate for its currency): it stays as it was counted
+      const cameBack = await refundsWorth(supabase, req.user_id, id, cardAfter).catch(e => {
+        console.warn('Failed to add up refunds:', e.message)
+        return null
+      })
+      patch.amount_stat = Math.round((Number(patch.amount || 0) + (cameBack ?? cameBackBefore)) * 1e4) / 1e4
     }
     if (patch.exclude_from_stats === undefined) {
       // don't force-set on update; but normalize null to false if explicitly provided
@@ -1454,49 +1443,13 @@ app.put('/api/transactions/:id', getUserFromToken, async (req, res) => {
 
     if (error) throw error
 
-    // If this transaction is (or was) a refund child, recompute parent's amount_stat so it doesn't "reset" on edits.
-    // - If refund_for changed to null: recompute old parent
-    // - If refund_for is set: recompute new parent
-    const parentsToRecompute = new Set()
-    if (hadParentBefore && parentBeforeId) parentsToRecompute.add(parentBeforeId)
-    if (parentAfterId) parentsToRecompute.add(parentAfterId)
+    // A refund (linked, unlinked, edited, moved to another account): its expense is worked out again.
+    // So is this expense when it moved to an account in another currency.
+    const affected = [parentBeforeId, parentAfterId]
+    if (patch.amount === undefined && cardAfter !== (existingTx.card_id || null) && Math.abs(cameBackBefore) > 1e-6) affected.push(id)
+    const expenses = await recomputeExpenses(supabase, req.user_id, affected)
 
-    for (const parentId of parentsToRecompute) {
-      try {
-        const { data: parentRow, error: parentErr } = await supabase
-          .from('transactions')
-          .select('id, amount')
-          .eq('id', parentId)
-          .eq('user_id', req.user_id)
-          .maybeSingle()
-        if (parentErr) throw parentErr
-        if (!parentRow) continue
-
-        const { data: refundRows, error: refundErr } = await supabase
-          .from('transactions')
-          .select('id, amount, archives')
-          .eq('user_id', req.user_id)
-          .eq('refund_for', parentId)
-          .or('archives.is.null,archives.eq.false')
-        if (refundErr) throw refundErr
-
-        const refundSum = (refundRows || []).reduce((s, t) => {
-          const a = Number(t?.amount || 0)
-          if (a > 0) return s + a
-          return s
-        }, 0)
-        const newAmountStat = Number(parentRow.amount || 0) + refundSum
-        await supabase
-          .from('transactions')
-          .update({ amount_stat: newAmountStat })
-          .eq('id', parentId)
-          .eq('user_id', req.user_id)
-      } catch (e) {
-        console.warn('Failed to recompute parent amount_stat after refund edit:', e.message)
-      }
-    }
-
-    res.json({ success: true })
+    res.json({ success: true, ...(expenses.length > 0 && { expenses }) })
   } catch (error) {
     console.error('PUT /api/transactions/:id error:', error)
     res.status(500).json({ error: error.message })
@@ -1506,6 +1459,8 @@ app.put('/api/transactions/:id', getUserFromToken, async (req, res) => {
 app.delete('/api/transactions/:id', getUserFromToken, async (req, res) => {
   try {
     const { id } = req.params
+    // A refund that goes away: its expense costs more again
+    const expenses = await expensesOf(supabase, req.user_id, [id])
 
     const { error } = await supabase
       .from('transactions')
@@ -1514,6 +1469,7 @@ app.delete('/api/transactions/:id', getUserFromToken, async (req, res) => {
       .eq('user_id', req.user_id)
 
     if (error) throw error
+    await recomputeExpenses(supabase, req.user_id, expenses)
     res.json({ success: true })
   } catch (error) {
     console.error('DELETE /api/transactions/:id error:', error)
@@ -1532,6 +1488,8 @@ app.patch('/api/transactions/:id/archive', getUserFromToken, async (req, res) =>
       .eq('user_id', req.user_id)
 
     if (error) throw error
+    // Archived refunds don't count: the expense is worked out again
+    await recomputeExpenses(supabase, req.user_id, await expensesOf(supabase, req.user_id, [id]))
     res.json({ success: true })
   } catch (error) {
     console.error('PATCH /api/transactions/:id/archive error:', error)
@@ -1550,6 +1508,8 @@ app.patch('/api/transactions/:id/unarchive', getUserFromToken, async (req, res) 
       .eq('user_id', req.user_id)
 
     if (error) throw error
+    // Archived refunds don't count: the expense is worked out again
+    await recomputeExpenses(supabase, req.user_id, await expensesOf(supabase, req.user_id, [id]))
     res.json({ success: true })
   } catch (error) {
     console.error('PATCH /api/transactions/:id/unarchive error:', error)
@@ -1566,6 +1526,8 @@ app.post('/api/transactions/bulk-delete', getUserFromToken, async (req, res) => 
       return res.status(400).json({ error: 'ids array is required' })
     }
 
+    const expenses = await expensesOf(supabase, req.user_id, ids)
+
     // Delete all transactions with matching IDs and user_id
     const { data, error } = await supabase
       .from('transactions')
@@ -1575,6 +1537,7 @@ app.post('/api/transactions/bulk-delete', getUserFromToken, async (req, res) => 
       .select('id, amount, card_id')
 
     if (error) throw error
+    await recomputeExpenses(supabase, req.user_id, expenses)
 
     res.json({
       success: true,
@@ -2623,136 +2586,6 @@ app.post('/api/parse-receipt', getUserFromToken, upload.single('image'), async (
   }
 })
 
-// Scan transactions from receipt/bank statement/screenshot images
-// What OpenAI can read; iPhone photos (HEIC) are not among them
-const SCAN_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
-const SCAN_DATA_URL = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/
-
-app.post('/api/scan-transactions', getUserFromToken, upload.array('images', 10), async (req, res) => {
-  try {
-    // Files (web) or JPEG data URLs in JSON (the iPhone app converts its HEIC photos on the phone)
-    const files = req.files || []
-    const dataUrls = Array.isArray(req.body?.images)
-      ? req.body.images.filter(u => typeof u === 'string' && SCAN_DATA_URL.test(u)).slice(0, 10)
-      : []
-    if (files.length === 0 && dataUrls.length === 0) return res.status(400).json({ error: 'Додайте хоча б одне зображення' })
-    const unreadable = files.find(f => !SCAN_IMAGE_TYPES.includes(String(f.mimetype).toLowerCase()))
-    if (unreadable) {
-      return res.status(400).json({ error: `Формат ${unreadable.mimetype || 'файлу'} не підтримується — потрібен JPEG або PNG` })
-    }
-    if (!process.env.OPENAI_API_KEY) return res.status(500).json({ error: 'Сканування не налаштоване на сервері (OPENAI_API_KEY)' })
-
-    const imageContents = [
-      ...files.map(file => ({
-        type: 'image_url',
-        image_url: { url: `data:${file.mimetype};base64,${file.buffer.toString('base64')}` },
-      })),
-      ...dataUrls.map(url => ({ type: 'image_url', image_url: { url } })),
-    ]
-
-    const today = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })
-
-    const prompt = `You are a financial transaction extractor for a personal wallet app.
-
-The user sends one or more photos of receipts, bank statements, or transaction history screenshots.
-
-Extract ALL visible transactions and return a JSON object with a single key "transactions" containing an array of transaction objects.
-
-Each object in the "transactions" array must have exactly these fields:
-- "date": string, format "DD/MM/YYYY". If not visible, use today's date: "${today}".
-- "merchant": string, cleaned merchant/payee name in title case (e.g. "Auchan", "Zara Cannes")
-- "amount": number, always positive (e.g. 28.00)
-- "currency": string, detected from image ("EUR", "USD", "UAH", "GBP", "PLN")
-- "category": string, one of: Продукти, Транспорт, Шопінг, Здоров'я, Розваги, Комунальні, Кафе, Підписки, Інше
-- "type": string, "expense" or "income". Most transactions on receipts are expenses.
-- "note": string, any extra detail visible on receipt, or empty string ""
-
-If the image shows a list of multiple transactions (e.g. a bank app transaction history), extract each one as a separate object.
-If the image is a single receipt, extract it as one object with the total amount.
-If there are multiple images, extract all transactions from all images into one flat array under the "transactions" key.
-
-Return ONLY the JSON object { "transactions": [...] }. Nothing else.`
-
-    const body = {
-      model: 'gpt-5.1',
-      temperature: 0.0,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: prompt },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'Extract all transactions from these images.' },
-            ...imageContents
-          ]
-        }
-      ]
-    }
-
-    const r = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    })
-
-    const raw = await r.text()
-    if (!r.ok) {
-      console.error('[scan-transactions] OpenAI error:', raw)
-      // The photo isn't the problem when OpenAI itself refuses: say what is
-      const known = describeOpenAIError(raw, r.status)
-      return res.status(known ? 503 : 502).json({ error: known?.message || 'Не вдалося розпізнати зображення — спробуйте інше фото', details: raw.slice(0, 500) })
-    }
-
-    let transactions = []
-    try {
-      const data = JSON.parse(raw)
-      const content = data?.choices?.[0]?.message?.content
-      const parsed = typeof content === 'string' ? JSON.parse(content) : content
-
-      // Handle both array and object with transactions key
-      if (Array.isArray(parsed)) {
-        transactions = parsed
-      } else if (parsed?.transactions && Array.isArray(parsed.transactions)) {
-        transactions = parsed.transactions
-      } else if (parsed?.items && Array.isArray(parsed.items)) {
-        transactions = parsed.items
-      } else {
-        // Try to find any array in the response
-        for (const key of Object.keys(parsed || {})) {
-          if (Array.isArray(parsed[key])) {
-            transactions = parsed[key]
-            break
-          }
-        }
-      }
-    } catch (e) {
-      console.error('[scan-transactions] Parse error:', e, raw)
-      return res.status(502).json({ error: 'Не вдалося прочитати відповідь розпізнавання — спробуйте ще раз' })
-    }
-
-    // Normalize each transaction
-    transactions = transactions.map(tx => ({
-      date: tx.date || today,
-      merchant: tx.merchant || 'Невідомий',
-      amount: Math.abs(Number(tx.amount || 0)),
-      currency: (tx.currency || 'EUR').toUpperCase(),
-      category: tx.category || 'Інше',
-      type: tx.type || 'expense',
-      note: tx.note || '',
-    }))
-
-    console.log(`[scan-transactions] Extracted ${transactions.length} transactions from ${imageContents.length} images`)
-    return res.json({ transactions })
-  } catch (e) {
-    console.error('[scan-transactions] Error:', e)
-    return res.status(500).json({ error: e.message || 'server error' })
-  }
-})
-
-
 // POST /api/generate-api-key - Генерація API Key для користувача
 app.post('/api/generate-api-key', getUserFromToken, async function (req, res) {
   try {
@@ -3357,6 +3190,10 @@ registerClaudeConnector(app, { supabase, getUserFromToken })
 registerHome(app, { supabase, getUserFromToken })
 // Card background pictures, by signed link (lists no longer carry them)
 registerCardBackgrounds(app, { supabase })
+// «Мені повернули гроші»: money back for an expense, on whichever account it came to
+registerRefunds(app, { supabase, getUserFromToken })
+// Receipts and bank screenshots, sorted into the user's own categories
+registerScan(app, { supabase, getUserFromToken, upload })
 
 app.use((err, req, res, next) => {
   console.error('Unhandled error:', err)

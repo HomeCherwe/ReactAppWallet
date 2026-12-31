@@ -15,7 +15,7 @@ import { isCategoryExcluded, useExcludedCategories } from '../../utils/statsCate
 import { deleteTransaction, archiveTransaction } from '../../api/transactions'
 import useMonoRates from '../../hooks/useMonoRates'
 import { txBus } from '../../utils/txBus'
-import toast, { Toaster } from 'react-hot-toast'
+import toast from 'react-hot-toast'
 
 const COLORS = [
   '#FF6B00', '#3B82F6', '#10B981', '#F59E0B', '#EF4444',
@@ -1206,7 +1206,6 @@ export default function CategoryPieChart() {
           setSelectedTx(null)
         }}
       />
-      <Toaster position="top-right" />
     </div>
   )
 }

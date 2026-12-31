@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { supabase } from '../../lib/supabase'
 import { X, Trash2, AlertTriangle, Landmark, ChevronDown, ChevronUp , Pin, Search, ArrowLeftRight } from 'lucide-react'
-import toast, { Toaster } from 'react-hot-toast'
+import toast from 'react-hot-toast'
 import ConfirmModal from '../ConfirmModal'
 import DeleteTxModal from './DeleteTxModal'
 import Row from './Row'
@@ -12,6 +12,7 @@ import SplitTxModal from './SplitTxModal'
 import UnlinkTransferModal from './UnlinkTransferModal'
 import RefundPickBar from './RefundPickBar'
 import TransferFromTxModal from './TransferFromTxModal'
+import ReturnedMoneyModal from './ReturnedMoneyModal'
 import { canBeTransfer, groupTransferLegs, listTransferLegs, markExistingAsTransfer } from '../../api/transfers'
 import { apiFetch, getApiUrl } from '../../utils.jsx'
 import { listTransactions, searchTransactions, updateTransaction, deleteTransaction, archiveTransaction, deleteTransactions, getTransactionCategories } from '../../api/transactions'
@@ -149,6 +150,8 @@ export default function MonthlyPayment() {
   const [refundPickExpenseId, setRefundPickExpenseId] = useState(null)
   const refundPickTxRef = useRef(null) // the expense as it was when picking started (for the bar)
   const [linkingRefund, setLinkingRefund] = useState(false)
+  // «Мені повернули гроші»: the expense whose money came back (cash, another account)
+  const [returnFor, setReturnFor] = useState(null)
 
   // Transfers (same as the iPhone app): both legs of the loaded transfers by transfer_id — the list
   // shows the first leg with the other nested under it, like a refund under its expense
@@ -922,8 +925,9 @@ export default function MonthlyPayment() {
   const sortedDays = groupTransactionsByDay(regularTxs)
   const pinnedSortedDays = groupTransactionsByDay(pinnedTxs)
 
-  // ---- Refund picking (same as the iPhone app): swipe an expense → «Повернення» → the incomes that
-  // can be its refund jiggle with «Обрати», the expense says «Повертаємо», the rest fades ----
+  // ---- Money that came back (same as the iPhone app): swipe an expense → «Повернення» → where it
+  // came. A transfer to a bank card is in the list already: then the incomes that can be it jiggle
+  // with «Обрати», the expense says «Повертаємо», the rest fades ----
   const canBeRefund = (t) => Number(t?.amount || 0) > 0 && !getRefundParentId(t) && !t?.is_transfer && !t?.archives
   const modeFor = (t) => {
     if (!refundPickExpenseId) return 'normal'
@@ -944,11 +948,16 @@ export default function MonthlyPayment() {
     }
     const amt = Number(tx.amount || 0)
     if (amt >= 0) {
-      toast('Повернення — тільки для витрат: потягніть уліво витрату (−), а потім оберіть дохід, яким її повернули', { duration: 4500 })
+      toast('Повернення — тільки для витрат: потягніть уліво витрату (−), за яку вам віддали гроші', { duration: 4500 })
       return
     }
+    // The swipe closes first
+    setTimeout(() => setReturnFor(tx), 180)
+  }
+
+  // From that window: the money came to a bank card, its transaction is in the list
+  const startRefundPick = (tx) => {
     refundPickTxRef.current = tx
-    // The swipe closes first, then the incomes start to jiggle
     setTimeout(() => setRefundPickExpenseId(tx.id), 180)
   }
 
@@ -968,30 +977,17 @@ export default function MonthlyPayment() {
     }
     setLinkingRefund(true)
     try {
-      // 1) The income becomes the refund; the backend recomputes the expense's amount_stat itself
-      await updateTransaction(refundTx.id, { refund_for: expenseId, exclude_from_stats: true, count_as_income: false, category: 'ПОВЕРНЕННЯ' })
+      // The income becomes the refund; the server works out what the expense costs now (a refund in
+      // another currency counts by its rate, so the sum isn't done here)
+      const expenses = await updateTransaction(refundTx.id, { refund_for: expenseId, exclude_from_stats: true, count_as_income: false, category: 'ПОВЕРНЕННЯ' })
 
-      // 2) The same sum here, for the list and the message. The expense may live only in the pinned
-      // block, or a search may have filtered it out while picking: then the one picking started with
+      // The expense may live only in the pinned block, or a search may have filtered it out while
+      // picking: then the one picking started with
       const parent = (rowsRef.current || []).find(t => t?.id === expenseId)
         || (pinnedRows || []).find(t => t?.id === expenseId)
         || refundPickTxRef.current
         || null
-      const baseAmount = Number(parent?.amount || 0)
-
-      const params = new URLSearchParams({
-        refund_for: expenseId,
-        transaction_type: 'income',
-        fields: 'id,amount,refund_for,exclude_from_stats,archives'
-      })
-      const refunds = await apiFetch(`/api/transactions?${params}`) || []
-      const sumRefunds = (refunds || []).reduce((s, t) => {
-        if (t?.archives) return s
-        const a = Number(t?.amount || 0)
-        if (a <= 0) return s
-        return s + a
-      }, 0)
-      const newAmountStat = baseAmount + sumRefunds
+      const newAmountStat = Number(expenses.find(e => e.id === expenseId)?.amount_stat ?? parent?.amount_stat ?? parent?.amount ?? 0)
 
       const patchRow = r => {
         if (r.id === refundTx.id) return { ...r, refund_for: expenseId, exclude_from_stats: true, count_as_income: false, category: 'ПОВЕРНЕННЯ' }
@@ -1024,29 +1020,16 @@ export default function MonthlyPayment() {
       const parentId = getRefundParentId(refundTx)
       const newNote = stripLegacyRefundTagFromNote(refundTx.note)
       const payload = { refund_for: null, exclude_from_stats: false, count_as_income: true, category: null, note: newNote }
-      await updateTransaction(refundTx.id, payload)
+      const expenses = await updateTransaction(refundTx.id, payload)
 
       const updated = { ...refundTx, ...payload }
 
-      // The backend recomputed the expense's amount_stat; the same sum here for the list
+      // The server worked out what the expense costs again
       if (parentId) {
         const parent = (rowsRef.current || []).find(t => t?.id === parentId)
           || (pinnedRows || []).find(t => t?.id === parentId)
           || null
-        const baseAmount = Number(parent?.amount || 0)
-        const params = new URLSearchParams({
-          refund_for: parentId,
-          transaction_type: 'income',
-          fields: 'id,amount,refund_for,exclude_from_stats,archives'
-        })
-        const refunds = await apiFetch(`/api/transactions?${params}`) || []
-        const sumRefunds = (refunds || []).reduce((s, t) => {
-          if (t?.archives) return s
-          const a = Number(t?.amount || 0)
-          if (a <= 0) return s
-          return s + a
-        }, 0)
-        const newAmountStat = baseAmount + sumRefunds
+        const newAmountStat = Number(expenses.find(e => e.id === parentId)?.amount_stat ?? parent?.amount ?? 0)
         const patchRow = r => {
           if (r.id === refundTx.id) return updated
           if (parent && r.id === parentId) return { ...r, amount_stat: newAmountStat }
@@ -1776,6 +1759,7 @@ export default function MonthlyPayment() {
                                             currency={rCurrency}
                                             onDetails={openDetails}
                                             onCancelRefund={refundPickExpenseId ? undefined : cancelRefundLink}
+                                            onAskDelete={refundPickExpenseId ? undefined : askDelete}
                                             compact
                                             className="opacity-90"
                                             mode={refundPickExpenseId ? 'dimmed' : 'normal'}
@@ -1877,6 +1861,7 @@ export default function MonthlyPayment() {
                                       currency={rCurrency}
                                       onDetails={openDetails}
                                       onCancelRefund={refundPickExpenseId ? undefined : cancelRefundLink}
+                                      onAskDelete={refundPickExpenseId ? undefined : askDelete}
                                       compact
                                       className="opacity-90"
                                       mode={refundPickExpenseId ? 'dimmed' : 'normal'}
@@ -1930,6 +1915,7 @@ export default function MonthlyPayment() {
         cards={cardList}
         onMakeTransfer={setTransferFor}
         onUnlinkTransfer={setUnlinkTx}
+        onReturned={setReturnFor}
       />
 
       <RefundPickBar
@@ -1941,6 +1927,7 @@ export default function MonthlyPayment() {
 
       <UnlinkTransferModal tx={unlinkTx} cards={cardList} onClose={() => setUnlinkTx(null)} />
       <TransferFromTxModal tx={transferFor} cards={cardList} onClose={() => setTransferFor(null)} />
+      <ReturnedMoneyModal tx={returnFor} cards={cardList} onClose={() => setReturnFor(null)} onPick={startRefundPick} />
 
       <SplitTxModal
         open={splitOpen}
@@ -1989,8 +1976,6 @@ export default function MonthlyPayment() {
         onArchive={handleBulkArchive}
         onCancel={() => { setBulkDeleteOpen(false) }}
       />
-
-      <Toaster position="top-right" />
     </motion.div>
   )
 }

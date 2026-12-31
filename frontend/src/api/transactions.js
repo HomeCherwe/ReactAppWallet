@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase'
 import { getCachedSumByCard, invalidateSumByCardCache } from '../utils/dataCache'
 import { apiFetch } from '../utils.jsx'
+import { shrinkImage } from '../utils/shrinkImage'
 
 // Forward declaration для invalidateCategoriesCache
 let invalidateCategoriesCacheFn = null
@@ -151,8 +152,12 @@ export async function createTransaction(payload) {
   return data
 }
 
+/**
+ * Saves the change. When it touches a refund, resolves to the expenses that cost something else now:
+ * [{ id, amount, amount_stat }]
+ */
 export async function updateTransaction(id, payload) {
-  await apiFetch(`/api/transactions/${id}`, {
+  const res = await apiFetch(`/api/transactions/${id}`, {
     method: 'PUT',
     body: JSON.stringify(payload)
   })
@@ -160,6 +165,21 @@ export async function updateTransaction(id, payload) {
   // Інвалідувати кеш sum by card після оновлення транзакції
   invalidateSumByCardCache()
   invalidateDebtPartiesCache()
+  return res?.expenses || []
+}
+
+/**
+ * «Мені повернули гроші»: writes down money that came back for an expense on the account it came to
+ * (cash, another bank…). The account that paid isn't touched; the expense costs less.
+ * back: { amount, card_id, created_at?, note? } → { refund, expense: { id, amount, amount_stat, currency } }
+ */
+export async function returnMoney(expenseId, back) {
+  const res = await apiFetch(`/api/transactions/${expenseId}/returned`, {
+    method: 'POST',
+    body: JSON.stringify(back)
+  })
+  invalidateSumByCardCache()
+  return res
 }
 
 export async function deleteTransaction(id) {
@@ -313,12 +333,31 @@ export async function getTransactionsBySubscription(subscriptionId) {
   return data
 }
 
+// The hosting takes ~4.5 MB per request
+const MAX_SCAN_BYTES = 4_000_000
+
 /**
  * Scan receipt/bank statement images and extract transactions via AI
  * @param {File[]} files - Array of image files
  * @returns {Promise<Array>} - Array of extracted transactions
  */
 export async function scanTransactions(files) {
+  const photos = await Promise.all(files.map(shrinkImage))
+  // Many photos go in several requests
+  const parts = [[]]
+  let size = 0
+  for (const photo of photos) {
+    if (parts.at(-1).length > 0 && size + photo.size > MAX_SCAN_BYTES) {
+      parts.push([])
+      size = 0
+    }
+    parts.at(-1).push(photo)
+    size += photo.size
+  }
+  return (await Promise.all(parts.map(scanPart))).flat()
+}
+
+async function scanPart(files) {
   const fd = new FormData()
   files.forEach(file => fd.append('images', file))
 

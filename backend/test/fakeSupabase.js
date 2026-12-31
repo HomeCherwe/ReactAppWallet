@@ -1,6 +1,7 @@
 // An in-memory stand-in for Supabase, so the server's tests run without a database or secrets.
 // It answers the query shapes the server uses (filters, ranges, single rows, inserts, updates,
-// upserts, deletes, embedded `banks(...)`, the sum_tx_by_card RPC) with PostgREST's answers.
+// upserts, deletes, embedded `banks(...)`, the sum_tx_by_card and merchant_key RPCs) with
+// PostgREST's answers.
 // Sign-in: tokens listed in `tokens` are those users; anything else is refused.
 
 import { createClient } from '@supabase/supabase-js'
@@ -252,6 +253,11 @@ export function installFakeSupabase({ seed = {}, tokens = {} } = {}) {
         sums.set(t.card_id, (sums.get(t.card_id) || 0) + Number(t.amount || 0))
       }
       return { data: [...sums].map(([card_id, total]) => ({ card_id, total })), error: null }
+    }
+    // The real one also drops shop numbers and such; the first two words are enough here
+    if (fn === 'merchant_key') {
+      const words = String(args.p_merchant || args.p_note || '').toLowerCase().match(/[\p{L}]{3,}/gu) || []
+      return { data: words.slice(0, 2).join(' ') || null, error: null }
     }
     return { data: null, error: { message: `rpc ${fn} is not faked` } }
   }

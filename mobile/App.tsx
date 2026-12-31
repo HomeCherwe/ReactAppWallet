@@ -9,7 +9,6 @@ import { LinearGradient } from "expo-linear-gradient"
 import { Session } from "@supabase/supabase-js"
 import { supabase } from "./lib/supabase"
 import { Colors } from "./constants/theme"
-import Toast from "react-native-toast-message"
 import { triggerLightHaptic } from "./utils/haptics"
 import { GlassSurface } from "./components/LiquidGlass"
 import { useSettingsStore } from "./store/useSettingsStore"
@@ -19,7 +18,7 @@ import { useSubscriptionReminders } from './hooks/useSubscriptionReminders'
 import { installErrorReporter } from './utils/errorReporter'
 import { startAutoUpdates } from './utils/appUpdate'
 import { clearLaunchCache } from './utils/launchCache'
-import { toastConfig } from "./components/ToastConfig"
+import ToastLayer from "./components/ToastLayer"
 import MenuOverlayHost from "./components/MenuOverlayHost"
 
 // Screens
@@ -184,7 +183,7 @@ export default function App() {
       {/* Long-press menus (drawn above everything; the finger can slide over them) */}
       <MenuOverlayHost />
 
-      <Toast config={toastConfig} topOffset={58} />
+      <ToastLayer />
     </View>
   )
 }

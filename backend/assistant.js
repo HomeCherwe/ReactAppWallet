@@ -5,6 +5,7 @@
 import { readPreferences, userCategories } from './insights.js'
 import { accountKind, kindOutOfStats, withCardV2 } from './accountKind.js'
 import { describeOpenAIError } from './openaiStatus.js'
+import { converter, eurRates, normCurrency } from './rates.js'
 
 // An account as the user sees it in the apps: bank + card name («Готівка EUR», not just «EUR»)
 export function accountLabel(card) {
@@ -29,32 +30,6 @@ const DAY = 864e5
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-// Rates against EUR (open.er-api.com, the same source the apps use), kept for a few hours
-let ratesCache = null
-async function eurRates() {
-  if (ratesCache && Date.now() - ratesCache.at < 6 * 36e5) return ratesCache.rates
-  try {
-    const r = await fetch('https://open.er-api.com/v6/latest/EUR', { signal: AbortSignal.timeout(5000) })
-    const j = await r.json()
-    if (j?.rates) ratesCache = { at: Date.now(), rates: j.rates }
-  } catch {}
-  return ratesCache?.rates || null
-}
-
-const normCurrency = c => {
-  const up = String(c || 'UAH').toUpperCase()
-  return up === 'USDT' ? 'USD' : up
-}
-
-function converter(rates) {
-  return (amount, from, to) => {
-    const f = normCurrency(from)
-    const t = normCurrency(to)
-    if (f === t || !rates?.[f] || !rates?.[t]) return amount
-    return (amount / rates[f]) * rates[t]
-  }
-}
 
 const round2 = v => Math.round(v * 100) / 100
 
