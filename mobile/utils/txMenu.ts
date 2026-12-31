@@ -16,7 +16,7 @@ export interface TxMenuHandlers {
   onAddToSubscription?: (tx: Transaction) => void
   onMakeTransfer?: (tx: Transaction) => void
   onUnlinkTransfer?: (tx: Transaction) => void
-  /** Starts linking a refund to an expense, or offers to undo it on a refund */
+  /** «Мені повернули гроші» on an expense, or undoing that on a refund */
   onStartRefund?: (tx: Transaction) => void
   canLinkRefund?: boolean
   canUnlinkRefund?: boolean
@@ -45,7 +45,7 @@ export function txMenuActions(tx: Transaction, h: TxMenuHandlers): MenuAction[] 
     out.push({ label: 'Зробити переказом', icon: 'transfer', onPress: () => h.onMakeTransfer!(tx) })
   }
   if (h.onStartRefund && h.canLinkRefund && Number(tx.amount) < 0 && !tx.is_transfer) {
-    out.push({ label: 'Прив’язати повернення', icon: 'undo', onPress: () => h.onStartRefund!(tx) })
+    out.push({ label: 'Мені повернули гроші', icon: 'undo', onPress: () => h.onStartRefund!(tx) })
   }
   if (h.onStartRefund && h.canUnlinkRefund && tx.refund_for) {
     out.push({ label: 'Скасувати повернення', icon: 'close', onPress: () => h.onStartRefund!(tx) })

@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Animated } from 'react-native'
 import Toast from 'react-native-toast-message'
-import { Transaction } from '../api/transactions'
+import { Card } from '../api/cards'
+import { RecomputedExpense, Transaction } from '../api/transactions'
+import ReturnedMoneySheet from '../components/ReturnedMoney'
 import { RowMode, fmtMoney } from '../components/TxRow'
 import { triggerErrorHaptic, triggerMediumHaptic, triggerSuccessHaptic } from '../utils/haptics'
 import { txDisplayTitle } from '../utils/pinned'
@@ -15,20 +17,29 @@ interface Options {
   /** The expense being given a refund (null when not picking); the screen keeps it */
   refundFor: Transaction | null
   onRefundForChange: (tx: Transaction | null) => void
-  /** Links `refund` (income) as a refund of `expense` */
-  onLinkRefund?: (expense: Transaction, refund: Transaction) => Promise<void>
+  /** Links `refund` (income) as a refund of `expense`; resolves to what the expense costs now */
+  onLinkRefund?: (expense: Transaction, refund: Transaction) => Promise<RecomputedExpense | undefined | void>
   /** Unlinks a refund: it counts as regular income again */
   onUnlinkRefund?: (refund: Transaction) => Promise<void>
+  /** Accounts the money could have come to */
+  cards: Card[]
+  hidden?: boolean
+  /** Money given back was written down: the lists reload */
+  onReturned: (expense: Transaction) => void
 }
 
 /**
- * Linking a refund, the same in every list (Home, a card, a category): swipe an expense or long-press
- * → «Прив’язати повернення», then tap the income that returned the money. On a refund the same
- * action offers to undo it.
+ * Money that came back, the same in every list (Home, a card, a category): swipe an expense or
+ * long-press → «Мені повернули гроші». Cash or another account: the sheet writes it down there
+ * (render `returnSheet`). A transfer to a synced bank card is in the list already: from the sheet,
+ * «Оберіть її у списку» makes the incomes jiggle and a tap links one. On a refund the same action
+ * offers to undo it.
  */
-export function useRefundPick({ refundFor, onRefundForChange, onLinkRefund, onUnlinkRefund }: Options) {
+export function useRefundPick({ refundFor, onRefundForChange, onLinkRefund, onUnlinkRefund, cards, hidden, onReturned }: Options) {
   const setRefundFor = (tx: Transaction | null) => onRefundForChange(tx)
   const [linking, setLinking] = useState(false)
+  // The expense whose money is being written down
+  const [askFor, setAskFor] = useState<Transaction | null>(null)
 
   // Pickable rows jiggle while picking (one shared native-driven value)
   const wiggle = useRef(new Animated.Value(0)).current
@@ -85,7 +96,7 @@ export function useRefundPick({ refundFor, onRefundForChange, onLinkRefund, onUn
         Toast.show({
           type: 'info',
           text1: 'Повернення — тільки для витрат',
-          text2: 'Потягніть уліво витрату (−), а потім оберіть дохід, яким її повернули',
+          text2: 'Потягніть уліво витрату (−), за яку вам віддали гроші',
           visibilityTime: 4500,
         })
         return
@@ -96,7 +107,7 @@ export function useRefundPick({ refundFor, onRefundForChange, onLinkRefund, onUn
         return
       }
       triggerMediumHaptic()
-      setTimeout(() => setRefundFor(tx), 180)
+      setTimeout(() => setAskFor(tx), 180)
     },
     [onUnlinkRefund]
   )
@@ -120,12 +131,12 @@ export function useRefundPick({ refundFor, onRefundForChange, onLinkRefund, onUn
       }
       setLinking(true)
       try {
-        await onLinkRefund?.(expense, refund)
+        const after = await onLinkRefund?.(expense, refund)
         triggerSuccessHaptic()
         setRefundFor(null)
-        const refundAmount = Number(refund.amount)
-        // What's left after all its refunds (earlier ones are already in amount_stat)
-        const left = -(Number(expense.amount_stat ?? expense.amount) + refundAmount)
+        // What's left after all its refunds, as the server counted it (another currency — by its
+        // rate); earlier ones are already in amount_stat
+        const left = -(after ? Number(after.amount_stat) : Number(expense.amount_stat ?? expense.amount) + Number(refund.amount))
         Toast.show({
           type: 'success',
           text1: 'Повернення прив’язано',
@@ -150,5 +161,17 @@ export function useRefundPick({ refundFor, onRefundForChange, onLinkRefund, onUn
     return canBeRefund(t) ? 'pickable' : 'dimmed'
   }
 
-  return { linking, wiggle, cancelRefundPick, startRefund, pickRefund, modeFor }
+  const returnSheet = (
+    <ReturnedMoneySheet
+      expense={askFor}
+      cards={cards}
+      hidden={hidden}
+      onClose={() => setAskFor(null)}
+      onSaved={onReturned}
+      // The list starts to jiggle once the sheet has slid away
+      onPick={onLinkRefund ? tx => setTimeout(() => setRefundFor(tx), 320) : undefined}
+    />
+  )
+
+  return { linking, wiggle, cancelRefundPick, startRefund, pickRefund, modeFor, returnSheet }
 }

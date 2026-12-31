@@ -189,7 +189,7 @@ export default function Row({
         onClick: () => useTxMenuStore.getState().openSubscriptionPicker({ ...tx, currency: tx.currency || currency }),
       })
     }
-    if (onRefund) actions.push({ label: 'Прив’язати повернення', Icon: RotateCcw, onClick: () => onRefund(tx) })
+    if (onRefund) actions.push({ label: 'Мені повернули гроші', Icon: RotateCcw, onClick: () => onRefund(tx) })
     if (onCancelRefund) actions.push({ label: 'Скасувати повернення', Icon: Link2Off, onClick: () => onCancelRefund(tx) })
     if (onUnlinkTransfer) actions.push({ label: 'Скасувати переказ', Icon: Link2Off, onClick: () => onUnlinkTransfer(tx) })
     if (onAskDelete) actions.push({ label: 'Видалити', Icon: Trash2, danger: true, onClick: () => onAskDelete(tx) })

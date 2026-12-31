@@ -28,6 +28,8 @@ import Icon from './Icon'
 import { fmtMoney } from './TxRow'
 import { cardLabel } from '../utils/cardLabel'
 import { confirmDeleteTx } from '../utils/txActions'
+import CategoryPicker from './CategoryPicker'
+import ReturnedMoneySheet from './ReturnedMoney'
 
 interface Props {
   tx: Transaction | null
@@ -64,8 +66,9 @@ export default function TxSheet({ tx, cards, hidden, onClose, onSaved, onDeleted
   // A transfer: both of its legs (this one and the other account's)
   const [legs, setLegs] = useState<Transaction[] | null>(null)
   const [categories, setCategories] = useState<string[]>([])
-  const [catQuery, setCatQuery] = useState('')
   const [saving, setSaving] = useState(false)
+  // «Мені повернули гроші» for this expense
+  const [returning, setReturning] = useState(false)
   const saveAnim = useRef(new Animated.Value(0)).current
 
   // Fill the form from the opened transaction
@@ -80,8 +83,8 @@ export default function TxSheet({ tx, cards, hidden, onClose, onSaved, onDeleted
     setNote(stripPinTag(tx.note))
     setCounted(!tx.exclude_from_stats)
     setDate(new Date(tx.created_at))
-    setCatQuery('')
     setLegs(null)
+    setReturning(false)
     if (tx.is_transfer && tx.transfer_id) {
       listTransferLegs([tx.transfer_id])
         .then(list => setLegs([...list].sort((a, b) => (a.transfer_role === 'from' ? -1 : 0) - (b.transfer_role === 'from' ? -1 : 0))))
@@ -124,16 +127,6 @@ export default function TxSheet({ tx, cards, hidden, onClose, onSaved, onDeleted
     Animated.spring(saveAnim, { toValue: dirty ? 1 : 0, useNativeDriver: true, speed: 18, bounciness: 6 }).start()
   }, [dirty])
 
-  // Category chips: typed text filters; a new name can be used as is
-  const q = catQuery.trim().toLowerCase()
-  // The selected category is always first (even a new one not saved yet)
-  const catOptions = useMemo(() => {
-    const list = categories.filter(c => !isSyncCategory(c))
-    const found = (q ? list.filter(c => c.toLowerCase().includes(q)) : list).slice(0, q ? 20 : 14)
-    const sel = category.trim()
-    if (!sel || q) return found
-    return [sel, ...found.filter(c => c !== sel)]
-  }, [categories, q, category])
   const orderedCards = useMemo(() => {
     const sel = cards.find(c => c.id === cardId)
     return sel ? [sel, ...cards.filter(c => c.id !== cardId)] : cards
@@ -141,7 +134,6 @@ export default function TxSheet({ tx, cards, hidden, onClose, onSaved, onDeleted
   const cardScroll = useRef<ScrollView>(null)
   const moveToFront = () =>
     LayoutAnimation.configureNext(LayoutAnimation.create(220, LayoutAnimation.Types.easeInEaseOut, LayoutAnimation.Properties.opacity))
-  const canCreate = !!q && !categories.some(c => c.toLowerCase() === q)
 
   if (!t) return null
 
@@ -323,48 +315,13 @@ export default function TxSheet({ tx, cards, hidden, onClose, onSaved, onDeleted
           ) : t.category_source === 'auto' && category === t.category ? (
             <Text style={styles.hint}>✨ Поставлено автоматично за вашими звичками — змініть, якщо не так</Text>
           ) : null}
-          <TextInput
-            style={styles.input}
-            value={catQuery}
-            onChangeText={setCatQuery}
-            placeholder="Пошук або нова категорія"
-            placeholderTextColor={Colors.textMuted}
-            autoCorrect={false}
+          <CategoryPicker
+            key={t.id}
+            value={category}
+            onChange={setCategory}
+            categories={categories}
+            suggestions={isSyncCategory(t.category || '') && t.suggested_category ? [t.suggested_category] : undefined}
           />
-          <View style={styles.chips}>
-            {canCreate && (
-              <Pressable
-                onPress={() => {
-                  triggerLightHaptic()
-                  moveToFront()
-                  setCategory(catQuery.trim())
-                  setCatQuery('')
-                }}
-                style={[styles.chip, styles.chipCreate]}
-              >
-                <Icon name="plus" size={13} color={Colors.orange} strokeWidth={2.6} />
-                <Text style={[styles.chipText, { color: Colors.orange }]}>Створити «{catQuery.trim()}»</Text>
-              </Pressable>
-            )}
-            {catOptions.map(c => {
-              const active = c === category
-              return (
-                <Pressable
-                  key={c}
-                  onPress={() => {
-                    if (active) return
-                    triggerLightHaptic()
-                    moveToFront()
-                    setCategory(c)
-                    setCatQuery('')
-                  }}
-                  style={[styles.chip, active && styles.chipActive]}
-                >
-                  <Text style={[styles.chipText, active && styles.chipTextActive]}>{c}</Text>
-                </Pressable>
-              )
-            })}
-          </View>
         </View>
 
         {/* Card */}
@@ -444,6 +401,19 @@ export default function TxSheet({ tx, cards, hidden, onClose, onSaved, onDeleted
           />
         </View>
 
+        {Number(t.amount) < 0 && !t.is_transfer && !t.refund_for ? (
+          <Pressable
+            onPress={() => {
+              triggerLightHaptic()
+              setReturning(true)
+            }}
+            style={({ pressed }) => [styles.returnBtn, pressed && { opacity: 0.7 }]}
+          >
+            <Icon name="undo" size={16} color={Colors.green} strokeWidth={2.4} />
+            <Text style={styles.returnText}>Мені повернули гроші</Text>
+          </Pressable>
+        ) : null}
+
         <Pressable
           onPress={() =>
             t &&
@@ -481,6 +451,18 @@ export default function TxSheet({ tx, cards, hidden, onClose, onSaved, onDeleted
           )}
         </Pressable>
       </Animated.View>
+
+      {/* Inside this sheet, so iOS can show it on top of it */}
+      <ReturnedMoneySheet
+        expense={returning ? t : null}
+        cards={cards}
+        hidden={hidden}
+        onClose={() => setReturning(false)}
+        onSaved={updated => {
+          onSaved(updated)
+          onClose()
+        }}
+      />
     </SheetModal>
   )
 }
@@ -708,39 +690,6 @@ const styles = StyleSheet.create({
   noteInput: {
     minHeight: 44,
   },
-  chips: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-  },
-  chip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 100,
-    backgroundColor: 'rgba(255, 255, 255, 0.07)',
-    borderWidth: 1,
-    borderColor: 'transparent',
-  },
-  chipActive: {
-    backgroundColor: 'rgba(255, 107, 0, 0.2)',
-    borderColor: 'rgba(255, 107, 0, 0.6)',
-  },
-  chipCreate: {
-    borderColor: 'rgba(255, 107, 0, 0.45)',
-    borderStyle: 'dashed',
-    backgroundColor: 'transparent',
-  },
-  chipText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: Colors.white80,
-  },
-  chipTextActive: {
-    color: Colors.white,
-  },
   cardsRow: {
     gap: 8,
   },
@@ -770,13 +719,29 @@ const styles = StyleSheet.create({
     color: Colors.white80,
     marginTop: 2,
   },
+  returnBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 48,
+    marginTop: 4,
+    borderRadius: 16,
+    backgroundColor: 'rgba(34, 197, 94, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(34, 197, 94, 0.25)',
+  },
+  returnText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: Colors.green,
+  },
   deleteBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
     height: 48,
-    marginTop: 16,
     marginBottom: 12,
     borderRadius: 16,
     backgroundColor: 'rgba(255, 69, 58, 0.1)',

@@ -16,6 +16,7 @@ import {
 } from 'react-native'
 import { initialWindowMetrics } from 'react-native-safe-area-context'
 import { InsideGlassContext } from './LiquidGlass'
+import ToastLayer from './ToastLayer'
 import { triggerSelectionHaptic } from '../utils/haptics'
 
 interface SheetModalProps {
@@ -232,6 +233,7 @@ export default function SheetModal({
         </Animated.View>
       </KeyboardAvoidingView>
       {overlay}
+      {visible && <ToastLayer />}
     </Modal>
   )
 }

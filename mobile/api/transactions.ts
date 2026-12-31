@@ -161,7 +161,16 @@ export interface ScannedTransaction {
   /** Always positive; `type` gives the sign */
   amount: number
   currency: string
+  /** One of the user's own categories; empty when nothing fits */
   category: string
+  /** From how the user sorted this shop before ('history'), or GPT's guess for a new one ('ai') */
+  category_source?: 'history' | 'ai' | null
+  /** How many earlier purchases there are in that category */
+  category_seen?: number
+  /** Never been to this one: the similar place the category comes from */
+  category_like?: string | null
+  /** Other categories that could fit, best first (the chosen one included) */
+  category_options?: string[]
   type: 'expense' | 'income'
   note: string
 }
@@ -470,12 +479,22 @@ export async function createTransaction(payload: Partial<Transaction>): Promise<
   }
 }
 
-export async function updateTransaction(id: string, payload: Partial<Transaction>): Promise<void> {
+/** An expense worked out again after its refunds changed: `amount_stat` is what it costs now */
+export interface RecomputedExpense {
+  id: string
+  amount: number
+  amount_stat: number
+}
+
+/** Saves the change; when it touches a refund, resolves to the expenses that cost something else now */
+export async function updateTransaction(id: string, payload: Partial<Transaction>): Promise<RecomputedExpense[]> {
+  let expenses: RecomputedExpense[] = []
   try {
-    await apiFetch(`/api/transactions/${id}`, {
+    const res = await apiFetch<{ expenses?: RecomputedExpense[] }>(`/api/transactions/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     })
+    expenses = res?.expenses ?? []
   } catch {
     const { error } = await supabase
       .from('transactions')
@@ -484,19 +503,38 @@ export async function updateTransaction(id: string, payload: Partial<Transaction
     if (error) throw error
   }
   invalidateSumByCardCache()
+  return expenses
 }
 
 /**
  * Marks `refund` (an income) as the refund of `expense`, like the web app: the refund leaves the
- * stats and the backend recomputes the expense's amount_stat (amount + its refunds).
+ * stats and the backend recomputes the expense's amount_stat (amount + its refunds, in the
+ * expense's currency) — returned when it answered.
  */
-export async function linkRefund(expenseId: string, refundId: string): Promise<void> {
-  await updateTransaction(refundId, {
+export async function linkRefund(expenseId: string, refundId: string): Promise<RecomputedExpense | undefined> {
+  const expenses = await updateTransaction(refundId, {
     refund_for: expenseId,
     exclude_from_stats: true,
     count_as_income: false,
     category: 'ПОВЕРНЕННЯ',
   })
+  return expenses.find(e => e.id === expenseId)
+}
+
+/**
+ * «Мені повернули гроші»: writes down money that came back for an expense on the account it came
+ * to (cash, another bank…). The account that paid isn't touched; the expense costs less.
+ */
+export async function returnMoney(
+  expenseId: string,
+  back: { amount: number; card_id: string; created_at?: string; note?: string }
+): Promise<{ refund: Transaction; expense: RecomputedExpense & { currency: string } }> {
+  const res = await apiFetch<{ refund: Transaction; expense: RecomputedExpense & { currency: string } }>(
+    `/api/transactions/${expenseId}/returned`,
+    { method: 'POST', body: JSON.stringify(back) }
+  )
+  invalidateSumByCardCache()
+  return res
 }
 
 /** Turns a refund back into regular income (the backend recomputes the old expense). */

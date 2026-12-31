@@ -16,6 +16,7 @@ import Row from './Row'
 import DetailsModal from './DetailsModal'
 import EditTxModal from './EditTxModal'
 import DeleteTxModal from './DeleteTxModal'
+import ReturnedMoneyModal from './ReturnedMoneyModal'
 import { txBus } from '../../utils/txBus'
 import { formatMoney } from '../../utils/cardTheme'
 import { isCategoryExcluded } from '../../utils/statsCategories'
@@ -105,6 +106,12 @@ const HEADER_GRADIENTS = [
   ['#E0457B', '#7A1540'],
 ]
 
+/** An expense some of whose money came back: what it really cost, with the paid sum under it (same as on Home) */
+function netOf(tx, currency) {
+  if (Number(tx.amount) >= 0 || tx.amount_stat == null || Math.abs(Number(tx.amount_stat) - Number(tx.amount)) < 0.005) return null
+  return { primaryAmount: Number(tx.amount_stat), secondaryAmount: Number(tx.amount), currency: tx.currency || currency }
+}
+
 export default function CardTransactionsDrawer({ card, onClose, onOpenSettings, cardMap: externalCardMap }) {
   const rates = useMonoRates()
   const ratesReady = rates && Object.keys(rates).length > 0
@@ -159,10 +166,12 @@ export default function CardTransactionsDrawer({ card, onClose, onOpenSettings, 
   const [showMonthNav, setShowMonthNav] = useState(false)
   const [cardMap, setCardMap] = useState(externalCardMap || {})
 
-  // Load cards for currency map if not provided
+  // Every account: where returned money could have come, and the currency map if not provided
+  const [allCards, setAllCards] = useState([])
   useEffect(() => {
-    if (externalCardMap && Object.keys(externalCardMap).length > 0) return
     listCards().then(cards => {
+      setAllCards(cards || [])
+      if (externalCardMap && Object.keys(externalCardMap).length > 0) return
       const map = {}
       cards.forEach(c => { map[c.id] = c.currency || 'EUR' })
       setCardMap(map)
@@ -257,7 +266,7 @@ export default function CardTransactionsDrawer({ card, onClose, onOpenSettings, 
 
   // ── a transaction's actions (right click, swipe, ✎): open, edit, delete / archive ──
   const [activeTx, setActiveTx] = useState(null)
-  const [txModal, setTxModal] = useState(null) // 'details' | 'edit' | 'delete'
+  const [txModal, setTxModal] = useState(null) // 'details' | 'edit' | 'delete' | 'returned'
   const openTx = kind => tx => {
     setActiveTx(tx)
     setTxModal(kind)
@@ -272,7 +281,8 @@ export default function CardTransactionsDrawer({ card, onClose, onOpenSettings, 
     try {
       await remove(tx.id)
       setTxs(prev => prev.filter(t => t.id !== tx.id))
-      txBus.emit({ card_id: tx.card_id || null, delta: -Number(tx.amount || 0) })
+      // With its type: Home's list follows too, not only the balance
+      txBus.emit({ type: 'DELETE', card_id: tx.card_id || null, delta: -Number(tx.amount || 0) })
     } catch (e) {
       console.error('[CardTransactionsDrawer] delete failed', e)
       alert(e?.message || 'Не вдалося видалити')
@@ -686,9 +696,11 @@ export default function CardTransactionsDrawer({ card, onClose, onOpenSettings, 
                           currency={cardMap[tx.card_id] || cur}
                           compact
                           transferWith={tx.is_transfer ? otherAccount(tx) : undefined}
+                          amountOverride={netOf(tx, cardMap[tx.card_id] || cur)}
                           onDetails={openTx('details')}
                           onEdit={openTx('edit')}
                           onAskDelete={openTx('delete')}
+                          onRefund={Number(tx.amount) < 0 && !tx.is_transfer ? openTx('returned') : undefined}
                         />
                       ))}
                     </div>
@@ -725,6 +737,7 @@ export default function CardTransactionsDrawer({ card, onClose, onOpenSettings, 
         currency={activeTx ? cardMap[activeTx.card_id] || cur : cur}
         onClose={closeTxModal}
         onEdit={tx => openTx('edit')(tx || activeTx)}
+        onReturned={tx => setTimeout(() => openTx('returned')(tx))}
         zIndex={1100}
       />
       <EditTxModal open={txModal === 'edit'} tx={activeTx} onClose={closeTxModal} onSaved={txSaved} zIndex={1100} />
@@ -734,6 +747,13 @@ export default function CardTransactionsDrawer({ card, onClose, onOpenSettings, 
         onDelete={() => dropTx(deleteTransaction)}
         onArchive={() => dropTx(archiveTransaction)}
         onCancel={closeTxModal}
+        zIndex={1100}
+      />
+      <ReturnedMoneyModal
+        tx={txModal === 'returned' ? activeTx : null}
+        cards={allCards}
+        onClose={closeTxModal}
+        onDone={() => loadPage({ append: false })}
         zIndex={1100}
       />
     </>,

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { View, Text, StyleSheet, Pressable, ActivityIndicator, Animated, LayoutAnimation } from 'react-native'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { Colors, Radius } from '../constants/theme'
-import { Transaction } from '../api/transactions'
+import { RecomputedExpense, Transaction } from '../api/transactions'
 import { Card } from '../api/cards'
 import { FeedSearch, TxFilter } from '../hooks/useTransactionFeed'
 import { triggerLightHaptic } from '../utils/haptics'
@@ -94,9 +94,11 @@ interface TransactionListProps {
   /** Swipe → Видалити (the screen confirms) */
   onDeleteTx?: (tx: Transaction) => void
   /** Links `refund` (income) as a refund of `expense` */
-  onLinkRefund?: (expense: Transaction, refund: Transaction) => Promise<void>
+  onLinkRefund?: (expense: Transaction, refund: Transaction) => Promise<RecomputedExpense | undefined | void>
   /** Unlinks a refund: it counts as regular income again */
   onUnlinkRefund?: (refund: Transaction) => Promise<void>
+  /** Money given back for an expense was written down (in cash, on another account) */
+  onReturned?: () => void
   pinned?: Transaction[]
   /** «Немає в банку»: id → the bank and card a hand-entered pinned transaction is missing from */
   notInBank?: Record<string, { bank: string; cardId: string | null }>
@@ -144,6 +146,7 @@ function TransactionList({
   onDeleteTx,
   onLinkRefund,
   onUnlinkRefund,
+  onReturned,
   pinned = [],
   notInBank = {},
   onConfirmInBank,
@@ -189,12 +192,15 @@ function TransactionList({
   }
   const chevronRotate = chevron.interpolate({ inputRange: [0, 1], outputRange: ['-90deg', '0deg'] })
 
-  // ---- Refund picking (like the web): swipe an expense → "Повернення" → tap the income ----
-  const { linking, wiggle, cancelRefundPick, startRefund, pickRefund, modeFor } = useRefundPick({
+  // ---- Money that came back (like the web): swipe an expense → where it came, or its transaction ----
+  const { linking, wiggle, cancelRefundPick, startRefund, pickRefund, modeFor, returnSheet } = useRefundPick({
     refundFor,
     onRefundForChange,
     onLinkRefund,
     onUnlinkRefund,
+    cards,
+    hidden,
+    onReturned: () => onReturned?.(),
   })
 
   const handlePress = useCallback(
@@ -333,6 +339,7 @@ function TransactionList({
 
   return (
     <View style={styles.card}>
+      {returnSheet}
       <View style={styles.header}>
         <Text style={styles.title}>Транзакції</Text>
         <BankSyncIndicator />

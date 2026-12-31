@@ -4,6 +4,7 @@ import { HashRouter } from 'react-router-dom'
 import App from './App.jsx'
 import './styles.css'
 import { PreferencesProvider } from './context/PreferencesContext.jsx'
+import AppToaster from './components/AppToaster.jsx'
 import { installErrorReporter } from './utils/errorReporter'
 
 // Errors on the page reach the owner's «Адмінка»
@@ -17,6 +18,7 @@ createRoot(document.getElementById('root')).render(
     <PreferencesProvider>
       <App />
     </PreferencesProvider>
+    <AppToaster />
   </HashRouter>
 )
 

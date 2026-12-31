@@ -28,12 +28,15 @@ export async function pingOpenAI() {
       headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: OPENAI_MODEL,
-        max_completion_tokens: 5,
+        max_completion_tokens: 200,
         messages: [{ role: 'user', content: 'Say ok' }],
       }),
     })
     if (r.ok) return { ok: true, status: r.status }
-    return { ok: false, status: r.status, error: await r.text() }
+    const error = await r.text()
+    // It did answer, only longer than asked: the key and the credits are fine
+    if (/output limit was reached/i.test(error)) return { ok: true, status: 200 }
+    return { ok: false, status: r.status, error }
   } catch (e) {
     return { ok: false, status: 0, error: e?.name === 'TimeoutError' ? 'OpenAI не відповів за 15 секунд' : e?.message || 'Немає зв’язку з OpenAI' }
   }

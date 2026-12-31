@@ -1,7 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react'
 import Toast from 'react-native-toast-message'
 import { Card } from '../api/cards'
-import { linkRefund, unlinkRefund, updateTransaction, Transaction } from '../api/transactions'
+import { linkRefund, RecomputedExpense, unlinkRefund, updateTransaction, Transaction } from '../api/transactions'
 import AddToSubscriptionSheet from '../components/AddToSubscriptionSheet'
 import AssistantSheet from '../components/AssistantSheet'
 import SplitTxModal from '../components/SplitTxModal'
@@ -71,7 +71,7 @@ export function useTxActions({ cards, hidden, onChanged }: Options) {
   )
 
   const handlers: TxMenuHandlers & {
-    onLinkRefund: (expense: Transaction, refund: Transaction) => Promise<void>
+    onLinkRefund: (expense: Transaction, refund: Transaction) => Promise<RecomputedExpense | undefined>
     onUnlinkRefund: (refund: Transaction) => Promise<void>
   } = {
     onAskAI: tx => setAskTx(tx),
@@ -83,8 +83,9 @@ export function useTxActions({ cards, hidden, onChanged }: Options) {
     onUnlinkTransfer: tx => confirmUnlinkTransfer(tx, cards, () => changed(tx)),
     onDeleteTx: tx => confirmDeleteTx(tx, t => onChanged('deleted', t)),
     onLinkRefund: async (expense, refund) => {
-      await linkRefund(expense.id, refund.id)
+      const after = await linkRefund(expense.id, refund.id)
       changed(expense)
+      return after
     },
     onUnlinkRefund: async refund => {
       await unlinkRefund(refund.id)

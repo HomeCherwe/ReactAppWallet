@@ -74,6 +74,9 @@ export default function CategoryTransactionsSheet({ view, cards, hidden, onClose
     onRefundForChange: actions.setRefundFor,
     onLinkRefund: actions.handlers.onLinkRefund,
     onUnlinkRefund: actions.handlers.onUnlinkRefund,
+    cards: cards,
+    hidden,
+    onReturned: tx => handleChange('changed', tx),
   })
   const close = () => {
     actions.setRefundFor(null)
@@ -182,6 +185,7 @@ export default function CategoryTransactionsSheet({ view, cards, hidden, onClose
         onDeleted={deleted => handleChange('deleted', deleted)}
       />
       {actions.sheets}
+      {refund.returnSheet}
       <RefundPickBar expense={actions.refundFor} currency={v.currency} hidden={hidden} onCancel={refund.cancelRefundPick} />
     </SheetModal>
   )

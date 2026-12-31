@@ -584,8 +584,9 @@ export default function HomeScreen({ onNavigateToCards }: HomeScreenProps = {}) 
   const handleUnlinkTransfer = (tx: Transaction) => confirmUnlinkTransfer(tx, cards, refreshAfterTxChange)
 
   const handleLinkRefund = async (expense: Transaction, refund: Transaction) => {
-    await linkRefund(expense.id, refund.id)
+    const after = await linkRefund(expense.id, refund.id)
     refreshAfterTxChange()
+    return after
   }
 
   const handleUnlinkRefund = async (refund: Transaction) => {
@@ -926,6 +927,7 @@ export default function HomeScreen({ onNavigateToCards }: HomeScreenProps = {}) 
             onMakeTransfer={setTransferFor}
             onUnlinkTransfer={handleUnlinkTransfer}
             onUnlinkRefund={handleUnlinkRefund}
+            onReturned={refreshAfterTxChange}
             refundFor={refundFor}
             onRefundForChange={setRefundFor}
             refunds={allRefunds}

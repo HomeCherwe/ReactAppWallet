@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { fmtDate, fmtAmount } from '../../utils/format'
-import { ArrowLeftRight, Pencil, Sparkles } from 'lucide-react'
+import { ArrowLeftRight, Pencil, Sparkles, RotateCcw } from 'lucide-react'
 import { useAssistantStore } from '../../store/useAssistantStore'
 import { canBeTransfer, listTransferLegs } from '../../api/transfers'
 import { useCardLabeler } from '../../store/useCardsStore'
 import BaseModal from '../BaseModal'
 
-export default function DetailsModal({ open, tx, currency, onClose, onEdit, onSplit, cards = [], onMakeTransfer, onUnlinkTransfer, zIndex = 110 }) {
+export default function DetailsModal({ open, tx, currency, onClose, onEdit, onSplit, cards = [], onMakeTransfer, onUnlinkTransfer, onReturned, zIndex = 110 }) {
   // A transfer: both of its legs (this one and the other account's), money out first
   const [legs, setLegs] = useState(null)
   const loadFor = useRef(null)
@@ -168,6 +168,20 @@ export default function DetailsModal({ open, tx, currency, onClose, onEdit, onSp
                       className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand/10 hover:bg-brand/15 text-brand-light font-medium border border-brand/25 transition"
                     >
                       ✂️ Розділити
+                    </button>
+                  )}
+                  {/* Friends gave their share back: in cash, to another account, or a transfer already in the list */}
+                  {onReturned && Number(tx?.amount) < 0 && !isTransfer && !tx?.refund_for && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose?.()
+                        onReturned(tx)
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-400 font-medium border border-emerald-500/25 transition"
+                    >
+                      <RotateCcw size={15} />
+                      Мені повернули гроші
                     </button>
                   )}
                   {/* Money between your own accounts: pair it with the other side, or create that side */}

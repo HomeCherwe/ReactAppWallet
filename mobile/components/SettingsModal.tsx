@@ -18,6 +18,7 @@ import Toast from 'react-native-toast-message'
 import GlassButton from './GlassButton'
 import { GlassPressable } from './LiquidGlass'
 import SheetModal from './SheetModal'
+import ToastLayer from './ToastLayer'
 import AutoCategoriesSettings from './AutoCategoriesSettings'
 import ArchivesScreen from '../screens/ArchivesScreen'
 import AdminScreen from '../screens/AdminScreen'
@@ -527,6 +528,7 @@ export default function SettingsModal({
 
       <Modal visible={archiveOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setArchiveOpen(false)}>
         <ArchivesScreen onClose={() => setArchiveOpen(false)} />
+        <ToastLayer topOffset={14} />
       </Modal>
       <Modal visible={adminOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setAdminOpen(false)}>
         <AdminScreen onClose={() => setAdminOpen(false)} />

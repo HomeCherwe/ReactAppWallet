@@ -139,6 +139,9 @@ export default function CardTransactionsSheet({ card, balance, hidden, onClose, 
     onRefundForChange: actions.setRefundFor,
     onLinkRefund: actions.handlers.onLinkRefund,
     onUnlinkRefund: actions.handlers.onUnlinkRefund,
+    cards: cards.length ? cards : c ? [c] : [],
+    hidden,
+    onReturned: tx => handleChange('changed', tx),
   })
 
   useEffect(() => {
@@ -466,6 +469,7 @@ export default function CardTransactionsSheet({ card, balance, hidden, onClose, 
         onDeleted={deleted => handleChange('deleted', deleted)}
       />
       {actions.sheets}
+      {refund.returnSheet}
       <RefundPickBar expense={actions.refundFor} currency={cur} hidden={hidden} onCancel={refund.cancelRefundPick} />
     </SheetModal>
   )

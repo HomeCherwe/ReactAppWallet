@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { scanTransactions, createTransaction, getTransactionCategories, listCardTransactionsBetween } from '../../api/transactions'
+import { scanTransactions, createTransaction, getTransactionCategories, listCardTransactionsBetween, returnMoney } from '../../api/transactions'
 import { matchExisting, matchWindow } from '../../utils/scanDuplicates'
 import { listCards } from '../../api/cards'
 import { cardLabel } from '../../utils/cardLabel'
 import { txBus } from '../../utils/txBus'
 import BaseModal from '../BaseModal'
+import CategoryPicker from '../CategoryPicker'
+import { leftAfter, parseMoney, ReturnAccounts } from './ReturnedMoneyModal'
+import { useReturnAccounts } from '../../hooks/useReturnAccounts'
 import toast from 'react-hot-toast'
-import { Camera, Upload, X, Check, Trash2, Edit3, ChevronDown, ChevronUp, Loader2, ScanLine, ImagePlus } from 'lucide-react'
+import { Camera, Upload, X, Check, Trash2, Edit3, ChevronDown, ChevronUp, Loader2, ScanLine, ImagePlus, RotateCcw } from 'lucide-react'
 
+// Only for someone who has no categories of their own yet
 const CATEGORY_OPTIONS = [
   'Продукти', 'Транспорт', 'Шопінг', "Здоров'я", 'Розваги',
   'Комунальні', 'Кафе', 'Підписки', 'Борг', 'Інше'
@@ -19,7 +23,22 @@ function parseDateDDMMYYYY(str) {
   const parts = str.split('/')
   if (parts.length !== 3) return new Date()
   const [dd, mm, yyyy] = parts
-  return new Date(Number(yyyy), Number(mm) - 1, Number(dd))
+  // Midday, so no time zone moves it to another date (same as the iPhone app)
+  return new Date(Number(yyyy), Number(mm) - 1, Number(dd), 12)
+}
+
+/** The part of this expense that friends gave back (0 — nothing) */
+const backOf = tx => (tx.type !== 'income' && tx.back ? parseMoney(tx.back.amount) : 0)
+const shopOf = tx => String(tx.merchant || '').trim().toLowerCase()
+const times = n => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'раз' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'рази' : 'разів'}`
+
+// Where the category came from, while it is still the suggested one (same words as the iPhone app)
+function categoryHint(tx) {
+  if (!tx.category) return 'Нове місце — оберіть категорію, наступного разу підставиться сама'
+  if (tx._categoryTouched || tx.category !== tx.category_options?.[0]) return ''
+  if (tx.category_like) return `✨ Схоже на «${tx.category_like}»`
+  if (tx.category_source === 'history') return `✨ Як і раніше в «${tx.merchant}»${tx.category_seen ? ` — ${times(tx.category_seen)}` : ''}`
+  return tx.category_source === 'ai' ? '✨ Нове місце: здогадка AI з ваших категорій' : ''
 }
 
 const signedOf = tx => (tx.type === 'income' ? 1 : -1) * Math.abs(Number(tx.amount || 0))
@@ -48,15 +67,22 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
   const [cardMissing, setCardMissing] = useState(false)
   const [globalCategory, setGlobalCategory] = useState('')
   const [showGlobalCatDropdown, setShowGlobalCatDropdown] = useState(false)
-  const [openCategoryTxId, setOpenCategoryTxId] = useState(null)
   const globalCatInputRef = useRef(null)
   const globalCatDropdownRef = useRef(null)
   const fileInputRef = useRef(null)
   const dropRef = useRef(null)
   const [dragActive, setDragActive] = useState(false)
-  // "Вже є": found transactions already on their card (same amount, date ±1 day) → { date, note }
+  // «Мені повернули частину»: accounts the money could have come to
+  const returnAccounts = useReturnAccounts(cards, open)
+  // "Вже є": found transactions already on their card (same amount, date ±1 day) → { id, date, note }
   const [existing, setExisting] = useState(new Map())
   const touchedRef = useRef(new Set()) // ticked/unticked by hand: the check no longer decides
+  // What this window has written itself: an equal purchase next to one of these isn't a repeat
+  const writtenRef = useRef(new Set())
+  // Written, but the money that came back isn't yet: row → its expense
+  const halfRef = useRef(new Map())
+  // Failed saves: a lost answer may hide a saved purchase, so "вже є" is checked again after each
+  const [failedSaves, setFailedSaves] = useState(0)
   const matchRequestRef = useRef(0)
 
   // Camera state
@@ -79,39 +105,32 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
       setCardMissing(false)
       setGlobalCategory('')
       setShowGlobalCatDropdown(false)
-      setOpenCategoryTxId(null)
       setExisting(new Map())
       touchedRef.current = new Set()
+      writtenRef.current = new Set()
+      halfRef.current = new Map()
       stopCamera()
       return
     }
     ;(async () => {
       const [c, cats] = await Promise.all([listCards(), getTransactionCategories()])
       setCards((c || []).filter(card => !card.archived))
-      const merged = [...new Set([...CATEGORY_OPTIONS, ...(cats || [])])]
-      setCategories(merged)
+      setCategories(cats?.length ? cats : CATEGORY_OPTIONS)
     })()
   }, [open])
 
-  // Close category dropdowns on outside click
+  // Close the category dropdown on outside click
   useEffect(() => {
-    if (!showGlobalCatDropdown && !openCategoryTxId) return
+    if (!showGlobalCatDropdown) return
     const handler = (e) => {
-      if (showGlobalCatDropdown) {
-        if (globalCatInputRef.current && !globalCatInputRef.current.contains(e.target) &&
-            globalCatDropdownRef.current && !globalCatDropdownRef.current.contains(e.target)) {
-          setShowGlobalCatDropdown(false)
-        }
-      }
-      if (openCategoryTxId) {
-        if (!e.target.closest(`.cat-dropdown-${openCategoryTxId}`)) {
-          setOpenCategoryTxId(null)
-        }
+      if (globalCatInputRef.current && !globalCatInputRef.current.contains(e.target) &&
+          globalCatDropdownRef.current && !globalCatDropdownRef.current.contains(e.target)) {
+        setShowGlobalCatDropdown(false)
       }
     }
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
-  }, [showGlobalCatDropdown, openCategoryTxId])
+  }, [showGlobalCatDropdown])
 
   // Create previews when files change
   useEffect(() => {
@@ -235,7 +254,7 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
     const id = ++matchRequestRef.current
     const byCard = new Map()
     for (const t of transactions) {
-      if (!t.cardId) continue
+      if (!t.cardId || halfRef.current.has(t._id)) continue
       const list = byCard.get(t.cardId) || []
       list.push({ key: t._id, amount: signedOf(t), date: new Date(t.dateLocal) })
       byCard.set(t.cardId, list)
@@ -244,7 +263,8 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
       [...byCard].map(async ([cardId, candidates]) => {
         const range = matchWindow(candidates)
         if (!range) return new Map()
-        return matchExisting(candidates, await listCardTransactionsBetween(cardId, range.from, range.to))
+        const onCard = await listCardTransactionsBetween(cardId, range.from, range.to)
+        return matchExisting(candidates, onCard.filter(t => !writtenRef.current.has(t.id)))
       })
     )
       .then(results => {
@@ -252,14 +272,14 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
         const found = new Map()
         for (const matches of results) {
           for (const [key, m] of matches) {
-            found.set(key, { date: shortDate(new Date(m.created_at)), note: String(m.note || m.merchant_name || '').split('\n')[0] })
+            found.set(key, { id: m.id, date: shortDate(new Date(m.created_at)), note: String(m.note || m.merchant_name || '').split('\n')[0] })
           }
         }
-        setExisting(found)
+        setExisting(new Map([...found, ...halfRef.current]))
         setSelectedIds(prev => {
           const next = new Set(prev)
           for (const t of transactions) {
-            if (touchedRef.current.has(t._id)) continue
+            if (touchedRef.current.has(t._id) || halfRef.current.has(t._id)) continue
             if (found.has(t._id)) next.delete(t._id)
             else next.add(t._id)
           }
@@ -267,7 +287,7 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
         })
       })
       .catch(e => console.warn('[Scan] "вже є" check failed:', e?.message || e))
-  }, [step, matchKey])
+  }, [step, matchKey, failedSaves])
 
   // Toggle selection
   const toggleSelect = (id) => {
@@ -294,8 +314,21 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
     setTransactions(prev => prev.map(tx => tx._id === id ? { ...tx, [field]: value } : tx))
   }
 
+  // The same shop's other rows in this scan follow, unless they were set by hand
+  const pickCategory = (row, category) => {
+    setTransactions(prev => prev.map(tx => {
+      if (tx._id === row._id) return { ...tx, category, _categoryTouched: true }
+      return !tx._categoryTouched && tx.type === row.type && shopOf(tx) === shopOf(row) ? { ...tx, category } : tx
+    }))
+  }
+
+  // Already on the card, but with money that came back to write down
+  const backOnly = transactions.filter(tx => !selectedIds.has(tx._id) && existing.has(tx._id) && backOf(tx) > 0)
+  const saveCount = selectedIds.size + backOnly.length
+
   // Remove transaction
   const removeTx = (id) => {
+    halfRef.current.delete(id)
     setTransactions(prev => prev.filter(tx => tx._id !== id))
     setSelectedIds(prev => { const n = new Set(prev); n.delete(id); return n })
   }
@@ -303,7 +336,7 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
   // Save selected transactions
   const saveAll = async () => {
     const toSave = transactions.filter(tx => selectedIds.has(tx._id))
-    if (toSave.length === 0) {
+    if (toSave.length + backOnly.length === 0) {
       toast.error('Оберіть хоча б одну транзакцію')
       return
     }
@@ -316,20 +349,55 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
       setExpandedId(noCard._id)
       return
     }
+    const noAmount = toSave.find(tx => !parseMoney(tx.amount))
+    if (noAmount) {
+      toast.error(`Вкажіть суму для «${noAmount.merchant}»`)
+      setExpandedId(noAmount._id)
+      return
+    }
+    const noCategory = toSave.find(tx => !String(tx.category || '').trim())
+    if (noCategory) {
+      toast.error(`Оберіть категорію для «${noCategory.merchant}»`)
+      setExpandedId(noCategory._id)
+      return
+    }
+    const noAccount = [...toSave, ...backOnly].find(tx => backOf(tx) > 0 && !tx.back.cardId)
+    if (noAccount) {
+      toast.error(`«${noAccount.merchant}»: оберіть, куди повернули гроші`)
+      setExpandedId(noAccount._id)
+      return
+    }
 
     setSaving(true)
+    const done = new Set() // rows with nothing left to write
     let savedCount = 0
+    let backs = 0
+    const writeBack = async (tx, expenseId) => {
+      const amount = backOf(tx)
+      if (!amount) return true
+      try {
+        await returnMoney(expenseId, { amount, card_id: tx.back.cardId, created_at: tx.dateLocal ? new Date(tx.dateLocal).toISOString() : undefined })
+        backs++
+        return true
+      } catch (e) {
+        console.error(`Returned money for "${tx.merchant}" failed:`, e)
+        // The server says why («Немає курсу…»); a dead connection says it in English
+        const why = /[а-яіїєґ]/i.test(e?.message || '') ? e.message : 'немає зв’язку з сервером'
+        toast.error(`Повернення для «${tx.merchant}» не записано: ${why}`, { duration: 5000 })
+        return false
+      }
+    }
 
     try {
       for (const tx of toSave) {
         const card = cards.find(c => c.id === tx.cardId)
         const cardText = card ? cardLabel(card) : null
-        const raw = Math.abs(Number(tx.amount || 0))
+        const raw = parseMoney(tx.amount)
         const signed = tx.type === 'income' ? raw : -raw
 
         const payload = {
           amount: signed,
-          category: tx.category || 'Інше',
+          category: String(tx.category).trim(),
           note: tx.note || null,
           card: cardText,
           card_id: tx.cardId || null,
@@ -342,23 +410,49 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
         try {
           const data = await createTransaction(payload)
           savedCount++
+          writtenRef.current.add(data.id)
           txBus.emit({
             type: 'CREATE',
             transaction: data,
             card_id: data.card_id || null,
             delta: Number(data.amount || 0),
           })
+          if (await writeBack(tx, data.id)) done.add(tx._id)
+          else halfRef.current.set(tx._id, { id: data.id, date: shortDate(new Date(payload.created_at)), note: tx.merchant, own: true })
         } catch (e) {
           console.error(`Failed to save "${tx.merchant}":`, e)
         }
       }
+      // The bank brought these itself: only what came back is written down
+      for (const tx of backOnly) {
+        if (!(await writeBack(tx, existing.get(tx._id).id))) continue
+        done.add(tx._id)
+        halfRef.current.delete(tx._id)
+      }
 
-      if (savedCount > 0) {
-        toast.success(`Збережено ${savedCount} транзакцій`)
+      const all = toSave.length + backOnly.length
+      if (done.size < all) setFailedSaves(n => n + 1)
+      if (done.size < all && savedCount + backs > 0) {
+        // Nothing gets lost: what didn't save stays here for another try (of a purchase already
+        // written — only the money that came back), the rest is done
+        setExisting(prev => new Map([...prev, ...halfRef.current]))
+        setTransactions(prev => prev.filter(tx => !done.has(tx._id)))
+        setSelectedIds(prev => new Set([...prev].filter(id => !done.has(id) && !halfRef.current.has(id))))
+        toast.error(`Не збереглося: ${all - done.size} з ${all}. Решту записано — перевірте інтернет і натисніть «Зберегти» ще раз`, { duration: 6000 })
+        if (backs) txBus.emit({ type: 'UPDATE' })
+        return
+      }
+
+      if (savedCount + backs > 0) {
+        const savedText = `Збережено транзакцій: ${savedCount}`
+        const backText = backs === 1 ? 'Повернення записано' : `Повернень записано: ${backs}`
+        toast.success(!savedCount ? backText : backs ? `${savedText}, повернень: ${backs}` : savedText)
+        // The expenses cost less now: balances, totals and lists follow
+        if (backs) txBus.emit({ type: 'UPDATE' })
         onSaved?.()
         onClose()
       } else {
-        toast.error('Не вдалося зберегти жодної транзакції')
+        toast.error('Не вдалося зберегти. Перевірте інтернет і натисніть «Зберегти» ще раз', { duration: 6000 })
       }
     } catch (e) {
       console.error('Save error:', e)
@@ -531,7 +625,7 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
                 >
                   <option value="">— Обрати карту для всіх —</option>
                   {cards.map(c => (
-                    <option key={c.id} value={c.id}>{c.bank} — {c.name} ({c.currency})</option>
+                    <option key={c.id} value={c.id}>{cardLabel(c)} ({c.currency})</option>
                   ))}
                 </select>
               </div>
@@ -547,7 +641,7 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
                     if (e.key === 'Enter') {
                       e.preventDefault()
                       if (globalCategory.trim()) {
-                        setTransactions(prev => prev.map(tx => ({ ...tx, category: globalCategory.trim() })))
+                        setTransactions(prev => prev.map(tx => ({ ...tx, category: globalCategory.trim(), _categoryTouched: true })))
                         setShowGlobalCatDropdown(false)
                       }
                     }
@@ -572,7 +666,7 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
                             className="w-full text-left px-3 py-2 text-sm hover:bg-white/[0.03] first:rounded-t-xl last:rounded-b-xl"
                             onClick={() => {
                               setGlobalCategory(cat)
-                              setTransactions(prev => prev.map(tx => ({ ...tx, category: cat })))
+                              setTransactions(prev => prev.map(tx => ({ ...tx, category: cat, _categoryTouched: true })))
                               setShowGlobalCatDropdown(false)
                             }}
                           >
@@ -626,7 +720,12 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
                           </div>
                           <div className="flex items-center gap-2 mt-0.5">
                             <span className="text-[11px] text-white/55">{tx.date}</span>
-                            <span className="text-[11px] px-1.5 py-0.5 bg-white/[0.06] rounded text-white/70">{tx.category}</span>
+                            <span className={`text-[11px] px-1.5 py-0.5 rounded font-semibold ${tx.category ? 'bg-white/[0.06] text-white/70' : 'bg-brand/15 text-brand'}`}>
+                              {tx.category || 'Оберіть категорію'}
+                            </span>
+                            {backOf(tx) > 0 && (
+                              <span className="text-[11px] font-semibold text-emerald-400">↩︎ {backOf(tx).toFixed(2)}</span>
+                            )}
                           </div>
                         </div>
                         <div className="flex items-center gap-1 flex-shrink-0">
@@ -659,56 +758,22 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
                             <div className="grid gap-2 p-3 bg-white/[0.015]">
                               {existing.has(tx._id) && (
                                 <p className="text-xs text-amber-200/90 leading-snug">
-                                  На картці вже є: {existing.get(tx._id).date}
-                                  {existing.get(tx._id).note ? ` · ${existing.get(tx._id).note}` : ''}. Поставте галочку, якщо це інша покупка.
+                                  {existing.get(tx._id).own
+                                    ? 'Покупку вже записано. Лишилося записати, що вам повернули.'
+                                    : `На картці вже є: ${existing.get(tx._id).date}${existing.get(tx._id).note ? ` · ${existing.get(tx._id).note}` : ''}. Поставте галочку, якщо це інша покупка.`}
                                 </p>
                               )}
-                              <div className={`cat-dropdown-${tx._id} relative`}>
-                                <label className="text-[11px] text-white/55 mb-0.5 block">Категорія</label>
-                                <input
-                                  className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                                  placeholder="Пошук категорії"
-                                  value={tx.category}
-                                  onChange={e => updateTx(tx._id, 'category', e.target.value)}
-                                  onFocus={() => setOpenCategoryTxId(tx._id)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault()
-                                      if (tx.category.trim()) {
-                                        updateTx(tx._id, 'category', tx.category.trim())
-                                        setOpenCategoryTxId(null)
-                                      }
-                                    }
-                                  }}
+                              <div className="grid gap-1.5">
+                                <label className={`text-[11px] block ${tx.category ? 'text-white/55' : 'text-brand font-bold'}`}>
+                                  {tx.category ? 'Категорія' : 'Оберіть категорію'}
+                                </label>
+                                {categoryHint(tx) && <p className="text-xs text-white/60">{categoryHint(tx)}</p>}
+                                <CategoryPicker
+                                  value={tx.category || ''}
+                                  onChange={c => pickCategory(tx, c)}
+                                  categories={categories}
+                                  suggestions={tx.category_options}
                                 />
-                                <AnimatePresence>
-                                  {openCategoryTxId === tx._id && (() => {
-                                    const q = (tx.category || '').trim().toLowerCase()
-                                    const filtered = q ? categories.filter(c => c.toLowerCase().includes(q)) : categories
-                                    return filtered.length > 0 && (
-                                      <motion.div
-                                        className="absolute z-20 top-full left-0 right-0 mt-1 bg-surface/90 border rounded-xl max-h-48 overflow-y-auto shadow-lg"
-                                        initial={{ opacity: 0, y: -8 }}
-                                        animate={{ opacity: 1, y: 0 }}
-                                        exit={{ opacity: 0, y: -8 }}
-                                      >
-                                        {filtered.map((cat, idx) => (
-                                          <button
-                                            key={idx}
-                                            type="button"
-                                            className="w-full text-left px-3 py-2 text-sm hover:bg-white/[0.03] first:rounded-t-xl last:rounded-b-xl"
-                                            onClick={() => {
-                                              updateTx(tx._id, 'category', cat)
-                                              setOpenCategoryTxId(null)
-                                            }}
-                                          >
-                                            {cat}
-                                          </button>
-                                        ))}
-                                      </motion.div>
-                                    )
-                                  })()}
-                                </AnimatePresence>
                               </div>
                               <div className="grid grid-cols-2 gap-2">
                                 <div>
@@ -751,7 +816,7 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
                                 >
                                   <option value="">— Оберіть карту —</option>
                                   {cards.map(c => (
-                                    <option key={c.id} value={c.id}>{c.bank} — {c.name} ({c.currency})</option>
+                                    <option key={c.id} value={c.id}>{cardLabel(c)} ({c.currency})</option>
                                   ))}
                                 </select>
                               </div>
@@ -764,6 +829,55 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
                                   placeholder="Нотатка"
                                 />
                               </div>
+                              {tx.type !== 'income' && !tx.back && (
+                                <button
+                                  type="button"
+                                  onClick={() => updateTx(tx._id, 'back', { amount: '', cardId: '' })}
+                                  className="inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-400 text-sm font-bold border border-emerald-500/25 transition"
+                                >
+                                  <RotateCcw size={14} />
+                                  Мені повернули частину
+                                </button>
+                              )}
+                              {tx.type !== 'income' && tx.back && (() => {
+                                const cardCurrency = cards.find(c => c.id === tx.cardId)?.currency || tx.currency
+                                const account = returnAccounts.find(c => c.id === tx.back.cardId)
+                                return (
+                                  <div className="grid gap-2 p-3 rounded-xl bg-emerald-500/[0.06] border border-emerald-500/25">
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-[11px] font-bold tracking-wider uppercase text-emerald-400">Мені повернули</span>
+                                      <button type="button" onClick={() => updateTx(tx._id, 'back', null)} className="text-xs font-semibold text-white/60 hover:text-white">
+                                        Прибрати
+                                      </button>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        placeholder="Скільки"
+                                        className="border rounded-lg px-2 py-1.5 flex-1 min-w-0 text-sm"
+                                        value={tx.back.amount}
+                                        onChange={e => updateTx(tx._id, 'back', { ...tx.back, amount: e.target.value.replace(/[^\d.,]/g, '') })}
+                                      />
+                                      <span className="text-sm font-bold text-white/60">{account?.currency || cardCurrency}</span>
+                                    </div>
+                                    <span className={`text-xs ${backOf(tx) > 0 && !tx.back.cardId ? 'text-brand font-bold' : 'text-white/60'}`}>Куди прийшли гроші</span>
+                                    <ReturnAccounts
+                                      accounts={returnAccounts}
+                                      value={tx.back.cardId}
+                                      onChange={cardId => updateTx(tx._id, 'back', { ...tx.back, cardId })}
+                                    />
+                                    {backOf(tx) > 0 && (
+                                      <p className="text-xs text-white/60">
+                                        {!account || account.currency === cardCurrency
+                                          ? leftAfter(Math.abs(Number(tx.amount || 0)), backOf(tx), cardCurrency)
+                                          : 'У статистиці відніметься за курсом того дня'}
+                                        {existing.has(tx._id) ? '. Запишеться до транзакції, яка вже є на картці.' : ''}
+                                      </p>
+                                    )}
+                                  </div>
+                                )
+                              })()}
                             </div>
                           </motion.div>
                         )}
@@ -786,10 +900,10 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
               <button
                 type="button"
                 onClick={saveAll}
-                disabled={saving || selectedIds.size === 0}
+                disabled={saving || saveCount === 0}
                 className={`
                   btn flex-1 font-semibold text-white rounded-xl py-2.5 transition-all flex items-center justify-center gap-2
-                  ${selectedIds.size > 0 && !saving
+                  ${saveCount > 0 && !saving
                     ? 'bg-brand hover:bg-brand-dark active:scale-[0.98]'
                     : 'bg-white/15 cursor-not-allowed'
                   }
@@ -798,7 +912,7 @@ export default function ScanReceiptModal({ open, onClose, onSaved }) {
                 {saving ? (
                   <><Loader2 size={18} className="animate-spin" /> Збереження…</>
                 ) : (
-                  <><Check size={18} /> Зберегти {selectedIds.size} транзакцій</>
+                  <><Check size={18} /> Зберегти ({saveCount})</>
                 )}
               </button>
             </div>
