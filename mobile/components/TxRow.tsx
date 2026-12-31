@@ -337,7 +337,10 @@ function TxRow({
                   {fullyRefunded ? (
                     <Text style={[styles.amount, styles.amountGreen]}>Повернено</Text>
                   ) : (
-                    <Text style={styles.amount}>{hidden ? '••••' : `−${fmtMoney(netAmount, currency)}`}</Text>
+                    // More came back than it cost: the rest is a plus
+                    <Text style={[styles.amount, netAmount > 0 && styles.amountGreen]}>
+                      {hidden ? '••••' : `${netAmount > 0 ? '+' : '−'}${fmtMoney(netAmount, currency)}`}
+                    </Text>
                   )}
                   <Text style={styles.amountOriginal}>{hidden ? '••••' : `−${fmtMoney(amount, currency)}`}</Text>
                 </>

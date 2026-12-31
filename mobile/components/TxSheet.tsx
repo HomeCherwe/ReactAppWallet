@@ -240,7 +240,7 @@ export default function TxSheet({ tx, cards, hidden, onClose, onSaved, onDeleted
           </View>
           {refunded && !hidden ? (
             <Text style={styles.refundNote}>
-              Після повернень: {Math.abs(stat as number) < 0.005 ? 'повернено повністю' : `−${fmtMoney(stat as number, currency)}`}
+              Після повернень: {Math.abs(stat as number) < 0.005 ? 'повернено повністю' : `${(stat as number) > 0 ? '+' : '−'}${fmtMoney(stat as number, currency)}`}
             </Text>
           ) : null}
           {t.merchant_name ? <Text style={styles.merchant}>🏪 {t.merchant_name}</Text> : null}
